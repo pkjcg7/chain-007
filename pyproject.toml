@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kotak-index-breakout-alerts"
+version = "0.1.0"
+description = "NIFTY and SENSEX breakout alerts using Kotak Neo"
+requires-python = ">=3.10"
+dependencies = [
+    "kotakneoapi>=3.0.14,<4",
+    "python-dotenv>=1.0,<2",
+]
+
+[project.scripts]
+index-alerts = "index_alerts.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
