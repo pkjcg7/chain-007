@@ -3,8 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,19 +11,11 @@ from dotenv import load_dotenv
 
 from index_alerts.alerts import AlertSender
 from index_alerts.config import Settings
-from index_alerts.logic import breakout_direction
+from index_alerts.dashboard import AlertDashboard
+from index_alerts.logic import MinuteCandleBuilder, Supertrend
 
 IST = ZoneInfo("Asia/Kolkata")
-HISTORY_DAYS = 10
 logger = logging.getLogger("index_alerts")
-
-
-@dataclass(frozen=True)
-class PreviousDayRange:
-    high: float
-    low: float
-    trading_date: date
-    as_of_date: date
 
 
 def _index_key(name: str) -> str:
@@ -36,93 +27,77 @@ def _index_key(name: str) -> str:
     raise ValueError(f"Received an unrecognized index from the Kotak feed: {name!r}")
 
 
-async def _previous_day_range(
-    client: Any,
-    exchange_segment: str,
-    instrument_token: str,
-    today: date,
-) -> PreviousDayRange:
-    if not instrument_token.isdigit():
-        raise ValueError(
-            "Kotak feed did not provide a numeric index token for historical data: "
-            f"{instrument_token!r}"
-        )
-
-    start = today - timedelta(days=HISTORY_DAYS)
-    response = await asyncio.to_thread(
-        client.historical_data,
-        neosymbol=f"{exchange_segment}|{instrument_token}",
-        interval="D",
-        from_date=start.isoformat(),
-        to_date=today.isoformat(),
-    )
-    if not isinstance(response, dict) or response.get("status") != "success":
-        raise RuntimeError(f"Kotak historical data request failed: {response!r}")
-
-    data = response.get("data")
-    candles = data.get("candles") if isinstance(data, dict) else None
-    if not isinstance(candles, list):
-        raise RuntimeError(f"Kotak historical data has no candle list: {response!r}")
-
-    for candle in reversed(candles):
-        if not isinstance(candle, (list, tuple)) or len(candle) < 4:
-            continue
-        try:
-            candle_date = date.fromisoformat(str(candle[0])[:10])
-            high, low = float(candle[2]), float(candle[3])
-        except (TypeError, ValueError):
-            continue
-        if candle_date < today:
-            if high <= 0 or low <= 0 or high < low:
-                raise RuntimeError(f"Invalid previous-day candle returned by Kotak: {candle!r}")
-            return PreviousDayRange(
-                high=high,
-                low=low,
-                trading_date=candle_date,
-                as_of_date=today,
-            )
-
-    raise RuntimeError(
-        f"No completed daily candle before {today.isoformat()} for "
-        f"{exchange_segment}|{instrument_token}"
-    )
-
-
 async def _collect_feed(
     ws: Any,
-    client: Any,
-    latest: dict[str, tuple[float, PreviousDayRange]],
+    settings: Settings,
+    sender: AlertSender,
+    dashboard: AlertDashboard,
 ) -> None:
     from neo_api_client.websocket.feed import SFeedIndex
+
+    candle_builders: dict[str, MinuteCandleBuilder] = {}
+    indicators: dict[str, Supertrend] = {}
+    active_date: date | None = None
 
     async for message in ws:
         if not isinstance(message, SFeedIndex):
             continue
         index = _index_key(message.name)
-        today = datetime.now(IST).date()
-        if index not in latest or latest[index][1].as_of_date != today:
-            day_range = await _previous_day_range(
-                client,
-                message.exchange_segment,
-                message.instrument_token,
-                today,
+        now = datetime.now(IST)
+        today = now.date()
+        if active_date != today:
+            candle_builders.clear()
+            indicators.clear()
+            active_date = today
+
+        market_time = now.time().replace(tzinfo=None)
+        if today.weekday() >= 5 or not time(9, 15) <= market_time <= time(15, 30):
+            continue
+
+        builder = candle_builders.get(index)
+        if builder is None:
+            builder = candle_builders[index] = MinuteCandleBuilder()
+        candle = builder.update(now, message.last_traded_price)
+        if candle is None:
+            continue
+
+        indicator = indicators.get(index)
+        if indicator is None:
+            indicator = indicators[index] = Supertrend(
+                period=settings.supertrend_period,
+                multiplier=settings.supertrend_multiplier,
             )
-            latest[index] = (message.last_traded_price, day_range)
-            logger.info(
-                "%s previous session (%s): high %.2f, low %.2f",
-                index,
-                day_range.trading_date,
-                day_range.high,
-                day_range.low,
-            )
-        else:
-            _, day_range = latest[index]
-            latest[index] = (message.last_traded_price, day_range)
+        point = indicator.update(high=candle.high, low=candle.low, close=candle.close)
+        if point is None or not point.flipped:
+            continue
+
+        message_text = (
+            f"{index} Supertrend flipped {point.direction.upper()} "
+            f"(1m, ATR {settings.supertrend_period} x "
+            f"{settings.supertrend_multiplier:g})\n"
+            f"Close: {candle.close:,.2f}\n"
+            f"Supertrend: {point.value:,.2f}\n"
+            f"Candle: {candle.timestamp:%Y-%m-%d %H:%M} IST"
+        )
+        await sender.send(message_text)
+        dashboard.record(
+            strategy="Supertrend",
+            symbol=index,
+            direction=point.direction,
+            price=candle.close,
+            timestamp=candle.timestamp,
+        )
+        logger.info(
+            "Sent %s Supertrend %s alert at %.2f",
+            index,
+            point.direction,
+            candle.close,
+        )
 
     raise RuntimeError("Kotak Neo index feed ended unexpectedly")
 
 
-async def _run(settings: Settings) -> None:
+async def _run(settings: Settings, dashboard: AlertDashboard) -> None:
     import pyotp
     from neo_api_client import NeoAPI
     from neo_api_client.websocket.feed import WsToken
@@ -144,9 +119,6 @@ async def _run(settings: Settings) -> None:
         raise RuntimeError(f"Kotak Neo MPIN validation failed: {validate_response['error']!r}")
 
     sender = AlertSender(settings)
-    latest: dict[str, tuple[float, PreviousDayRange]] = {}
-    alerted: set[tuple[date, str, str]] = set()
-
     async with client.create_websocket() as ws:
         await ws.subscribe_index(
             [
@@ -154,44 +126,7 @@ async def _run(settings: Settings) -> None:
                 WsToken("bse_cm", "SENSEX"),
             ]
         )
-        feed_task = asyncio.create_task(_collect_feed(ws, client, latest))
-        try:
-            while True:
-                await asyncio.sleep(settings.check_interval_seconds)
-                if feed_task.done():
-                    await feed_task
-                now = datetime.now(IST)
-                market_time = now.time().replace(tzinfo=None)
-                if now.weekday() >= 5 or not time(9, 15) <= market_time <= time(15, 30):
-                    continue
-                today = now.date()
-                for index, (price, day_range) in tuple(latest.items()):
-                    direction = breakout_direction(
-                        price=price,
-                        previous_high=day_range.high,
-                        previous_low=day_range.low,
-                        buffer_pct=settings.breakout_buffer_pct,
-                    )
-                    alert_key = (today, index, direction) if direction else None
-                    if direction is None or alert_key in alerted:
-                        continue
-
-                    message = (
-                        f"{index} {direction.upper()} breakout\n"
-                        f"Price: {price:,.2f}\n"
-                        f"Previous session ({day_range.trading_date}): "
-                        f"high {day_range.high:,.2f}, low {day_range.low:,.2f}\n"
-                        f"Checked: {datetime.now(IST):%Y-%m-%d %H:%M:%S} IST"
-                    )
-                    await sender.send(message)
-                    alerted.add(alert_key)
-                    logger.info("Sent %s %s breakout alert at %.2f", index, direction, price)
-        finally:
-            feed_task.cancel()
-            try:
-                await feed_task
-            except asyncio.CancelledError:
-                pass
+        await _collect_feed(ws, settings, sender, dashboard)
 
 
 def main() -> None:
@@ -201,10 +136,14 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     settings = Settings.from_env()
+    dashboard = AlertDashboard(port=settings.dashboard_port)
+    dashboard.start()
     try:
-        asyncio.run(_run(settings))
+        asyncio.run(_run(settings, dashboard))
     except KeyboardInterrupt:
         logger.info("Stopped by user")
+    finally:
+        dashboard.close()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-# Failed breakout alerts
+# Supertrend index alerts
 
-A Python service that uses the official [Kotak Neo Python SDK](https://github.com/Kotak-Neo/kotak-neo-python) to watch the NIFTY 50 and SENSEX live index feeds. On weekdays from 9:15 to 15:30 IST, it checks every minute for a move beyond the previous trading session's high or low and sends one alert per index and direction to Telegram and Slack.
+A Python service that uses the official [Kotak Neo Python SDK](https://github.com/Kotak-Neo/kotak-neo-python) to watch the NIFTY 50 and SENSEX live index feeds. On weekdays from 9:15 to 15:30 IST, it builds one-minute candles and sends Supertrend direction-change alerts to Telegram and Slack.
 
 See [Pilot.md](Pilot.md) for the pilot behavior and limitations.
 
@@ -29,17 +29,20 @@ The TOTP secret and broker credentials grant access to your account. Keep `.env`
 python -m index_alerts
 ```
 
-The service uses the Kotak Neo SFeed index WebSocket and the SDK's daily historical candles. It logs in with TOTP and MPIN, then subscribes to `Nifty 50` on `nse_cm` and `SENSEX` on `bse_cm`.
+The service uses the Kotak Neo SFeed index WebSocket. It logs in with TOTP and MPIN, then subscribes to `Nifty 50` on `nse_cm` and `SENSEX` on `bse_cm`.
+
+While it is running, open `http://127.0.0.1:8080` to view recent alerts. The dashboard is local to the machine and keeps the latest 500 alerts in memory for the current run.
 
 ## Configuration
 
 All settings are environment variables; see `.env.example`.
 
-- `CHECK_INTERVAL_SECONDS` (default `60`): breakout evaluation interval.
-- `BREAKOUT_BUFFER_PCT` (default `0`): additional percentage beyond the previous high/low required to trigger.
 - `NEO_ENVIRONMENT` (default `prod`): Kotak Neo API environment.
+- `SUPERTREND_PERIOD` (default `10`): ATR period for Supertrend.
+- `SUPERTREND_MULTIPLIER` (default `3`): ATR multiplier for Supertrend.
+- `DASHBOARD_PORT` (default `8080`): local dashboard port. The dashboard binds to `127.0.0.1`.
 
-The alert is based on the broker's previous daily candle, not an intraday opening range. Each direction is alerted once per index per local trading day. This is an alerting tool only; it does not place orders or recommend trades.
+Supertrend signals use completed one-minute candles aggregated from live feed prices. The indicator warms up from live candles after startup and sends an alert when its direction flips; no alert is sent for its initial direction. This is an alerting tool only; it does not place orders or recommend trades.
 
 ## Test
 

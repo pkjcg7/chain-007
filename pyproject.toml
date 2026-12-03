@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "kotak-index-breakout-alerts"
+name = "kotak-index-supertrend-alerts"
 version = "0.1.0"
-description = "NIFTY and SENSEX breakout alerts using Kotak Neo"
+description = "NIFTY and SENSEX Supertrend alerts using Kotak Neo"
 requires-python = ">=3.10"
 dependencies = [
     "kotakneoapi>=3.0.14,<4",

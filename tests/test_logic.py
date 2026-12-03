@@ -1,46 +1,49 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 
-from index_alerts.logic import breakout_direction
+from index_alerts.logic import MinuteCandleBuilder, Supertrend
 
 
-class BreakoutDirectionTests(unittest.TestCase):
-    def test_only_prices_strictly_outside_previous_day_range_trigger(self) -> None:
-        self.assertEqual(
-            breakout_direction(price=101.01, previous_high=101, previous_low=99),
-            "up",
-        )
-        self.assertEqual(
-            breakout_direction(price=98.99, previous_high=101, previous_low=99),
-            "down",
-        )
-        self.assertIsNone(
-            breakout_direction(price=101, previous_high=101, previous_low=99)
-        )
-        self.assertIsNone(
-            breakout_direction(price=99, previous_high=101, previous_low=99)
-        )
+class SupertrendTests(unittest.TestCase):
+    def test_waits_for_atr_period_then_reports_direction_flips(self) -> None:
+        indicator = Supertrend(period=1, multiplier=1)
+        first = indicator.update(high=101, low=99, close=100.5)
+        self.assertEqual(first.direction, "up")
+        self.assertFalse(first.flipped)
 
-    def test_buffer_is_percentage_of_each_breakout_level(self) -> None:
-        self.assertIsNone(
-            breakout_direction(
-                price=100.04,
-                previous_high=100,
-                previous_low=90,
-                buffer_pct=0.05,
-            )
-        )
-        self.assertEqual(
-            breakout_direction(
-                price=100.06,
-                previous_high=100,
-                previous_low=90,
-                buffer_pct=0.05,
-            ),
-            "up",
-        )
+        down = indicator.update(high=97, low=95, close=95.5)
+        self.assertEqual(down.direction, "down")
+        self.assertTrue(down.flipped)
 
-    def test_invalid_ranges_and_buffers_are_rejected(self) -> None:
+        up = indicator.update(high=105, low=103, close=104)
+        self.assertEqual(up.direction, "up")
+        self.assertTrue(up.flipped)
+
+    def test_waits_until_enough_candles_are_available(self) -> None:
+        indicator = Supertrend(period=2)
+        self.assertIsNone(indicator.update(high=11, low=9, close=10))
+        self.assertIsNotNone(indicator.update(high=12, low=10, close=11))
+
+    def test_rejects_invalid_settings_and_candles(self) -> None:
         with self.assertRaises(ValueError):
-            breakout_direction(price=10, previous_high=9, previous_low=11)
+            Supertrend(period=0)
         with self.assertRaises(ValueError):
-            breakout_direction(price=10, previous_high=11, previous_low=9, buffer_pct=-1)
+            Supertrend(multiplier=0)
+        with self.assertRaises(ValueError):
+            Supertrend().update(high=9, low=10, close=9.5)
+
+
+class MinuteCandleBuilderTests(unittest.TestCase):
+    def test_aggregates_ticks_and_closes_candle_on_next_minute(self) -> None:
+        builder = MinuteCandleBuilder()
+        start = datetime(2026, 12, 3, 9, 15, tzinfo=timezone.utc)
+        self.assertIsNone(builder.update(start, 100))
+        self.assertIsNone(builder.update(start + timedelta(seconds=30), 102))
+
+        closed = builder.update(start + timedelta(minutes=1), 101)
+        self.assertEqual((closed.high, closed.low, closed.close), (102, 100, 102))
+        self.assertEqual(closed.timestamp, start)
+
+    def test_rejects_nonpositive_price(self) -> None:
+        with self.assertRaises(ValueError):
+            MinuteCandleBuilder().update(datetime.now(), 0)

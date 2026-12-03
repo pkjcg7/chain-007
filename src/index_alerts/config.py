@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from math import isfinite
 
 
 @dataclass(frozen=True)
@@ -15,8 +16,9 @@ class Settings:
     telegram_chat_id: str
     slack_webhook_url: str
     neo_environment: str = "prod"
-    check_interval_seconds: int = 60
-    breakout_buffer_pct: float = 0.0
+    supertrend_period: int = 10
+    supertrend_multiplier: float = 3.0
+    dashboard_port: int = 8080
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -35,17 +37,20 @@ class Settings:
             raise ValueError(f"Missing required environment variables: {', '.join(missing)}")
 
         try:
-            interval = int(os.getenv("CHECK_INTERVAL_SECONDS", "60"))
-            buffer_pct = float(os.getenv("BREAKOUT_BUFFER_PCT", "0"))
+            supertrend_period = int(os.getenv("SUPERTREND_PERIOD", "10"))
+            supertrend_multiplier = float(os.getenv("SUPERTREND_MULTIPLIER", "3"))
+            dashboard_port = int(os.getenv("DASHBOARD_PORT", "8080"))
         except ValueError as exc:
             raise ValueError(
-                "CHECK_INTERVAL_SECONDS must be an integer and "
-                "BREAKOUT_BUFFER_PCT must be a number"
+                "SUPERTREND_PERIOD and DASHBOARD_PORT must be integers; "
+                "SUPERTREND_MULTIPLIER must be a number"
             ) from exc
-        if interval < 1:
-            raise ValueError("CHECK_INTERVAL_SECONDS must be at least 1")
-        if buffer_pct < 0:
-            raise ValueError("BREAKOUT_BUFFER_PCT cannot be negative")
+        if supertrend_period < 1:
+            raise ValueError("SUPERTREND_PERIOD must be at least 1")
+        if not isfinite(supertrend_multiplier) or supertrend_multiplier <= 0:
+            raise ValueError("SUPERTREND_MULTIPLIER must be greater than 0")
+        if not 1 <= dashboard_port <= 65535:
+            raise ValueError("DASHBOARD_PORT must be between 1 and 65535")
 
         return cls(
             neo_consumer_key=os.environ["NEO_CONSUMER_KEY"].strip(),
@@ -57,6 +62,7 @@ class Settings:
             telegram_chat_id=os.environ["TELEGRAM_CHAT_ID"].strip(),
             slack_webhook_url=os.environ["SLACK_WEBHOOK_URL"].strip(),
             neo_environment=os.getenv("NEO_ENVIRONMENT", "prod").strip() or "prod",
-            check_interval_seconds=interval,
-            breakout_buffer_pct=buffer_pct,
+            supertrend_period=supertrend_period,
+            supertrend_multiplier=supertrend_multiplier,
+            dashboard_port=dashboard_port,
         )

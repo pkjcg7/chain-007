@@ -1,1 +1,1 @@
-"""Kotak Neo NIFTY / SENSEX breakout alerts."""
+"""Kotak Neo NIFTY / SENSEX Supertrend alerts."""
