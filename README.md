@@ -1,4 +1,4 @@
-# NIFTY / SENSEX breakout alerts
+# Failed breakout alerts
 
 A Python service that uses the official [Kotak Neo Python SDK](https://github.com/Kotak-Neo/kotak-neo-python) to watch the NIFTY 50 and SENSEX live index feeds. On weekdays from 9:15 to 15:30 IST, it checks every minute for a move beyond the previous trading session's high or low and sends one alert per index and direction to Telegram and Slack.
 
